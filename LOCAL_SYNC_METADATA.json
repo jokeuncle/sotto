@@ -1,0 +1,8 @@
+{
+  "sourceCommit": "6fbcb563183f7690c62b8003dfb8b4cbc1015753",
+  "snapshotDate": "2026-10-28T09:12:03.513065+00:00",
+  "excludedFiles": 0,
+  "redactedFindings": 0,
+  "privacyExcludedFiles": 0,
+  "note": "Sanitized working-tree snapshot. Company business material, runtime evidence, internal environment identifiers and credentials are excluded or anonymized. Original Git history is not included. This is a source archive and may require local configuration or omitted fixtures to build."
+}
