@@ -9,6 +9,7 @@
   </head>
   <body>
     <main>
+      <div class="window-grip" data-tauri-drag-region title="拖动窗口" aria-hidden="true"></div>
       <div class="toolbar" aria-label="操作">
         <button id="history" class="icon-button" type="button" aria-label="最近内容" title="最近内容">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none"
@@ -118,20 +119,27 @@
           </div>
         </div>
 
-        <div class="settings-group">
-          <span>语气</span>
-          <div class="choice-row" data-setting="sharpness">
-            <button type="button" data-value="soft">柔</button>
-            <button type="button" data-value="quiet">静</button>
-            <button type="button" data-value="sharp">刺</button>
-          </div>
-        </div>
-
-        <label class="note-field">
-          <span>私有关键词</span>
-          <input id="personalNote" type="text" maxlength="80" autocomplete="off"
-                 placeholder="城市、晚睡、咖啡、写代码..." />
+        <label class="ai-toggle">
+          <input id="useAi" type="checkbox" aria-describedby="aiDescription" />
+          <span>调用本机的 Claude Code 或 Codex</span>
         </label>
+
+        <div id="aiPreferences" hidden>
+          <p id="aiDescription">生成时，关键词和近期句子会发送给对应的 AI 服务。</p>
+          <div class="settings-group">
+            <span>语气</span>
+            <div class="choice-row" data-setting="sharpness">
+              <button type="button" data-value="soft">柔</button>
+              <button type="button" data-value="quiet">静</button>
+              <button type="button" data-value="sharp">刺</button>
+            </div>
+          </div>
+          <label class="note-field">
+            <span>个性化关键词</span>
+            <input id="personalNote" type="text" maxlength="80" autocomplete="off"
+                   placeholder="城市、晚睡、咖啡、写代码..." />
+          </label>
+        </div>
 
         <div class="settings-actions">
           <button id="tipOpen" class="ghost-button" type="button">赞赏</button>

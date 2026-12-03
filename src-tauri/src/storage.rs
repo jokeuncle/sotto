@@ -2,7 +2,9 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, LogicalPosition, Manager};
+
+const WINDOW_POSITION_FILE: &str = "window-position.json";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct DailyEntry {
@@ -26,6 +28,20 @@ pub struct AppSettings {
     pub sharpness: String,
     #[serde(default)]
     pub personal_note: String,
+    #[serde(default)]
+    pub use_ai: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            style: default_style(),
+            rhythm: default_rhythm(),
+            sharpness: default_sharpness(),
+            personal_note: String::new(),
+            use_ai: false,
+        }
+    }
 }
 
 fn storage_path(app: &AppHandle) -> Result<PathBuf> {
@@ -44,6 +60,24 @@ fn settings_path(app: &AppHandle) -> Result<PathBuf> {
     let dir = app.path().app_data_dir()?;
     std::fs::create_dir_all(&dir)?;
     Ok(dir.join("settings.json"))
+}
+
+pub fn read_window_position(app: &AppHandle) -> Option<LogicalPosition<f64>> {
+    let path = app.path().app_data_dir().ok()?.join(WINDOW_POSITION_FILE);
+    let raw = std::fs::read(path).ok()?;
+    let (x, y) = serde_json::from_slice(&raw).ok()?;
+    Some(LogicalPosition::new(x, y))
+}
+
+pub fn write_window_position(app: &AppHandle, position: LogicalPosition<f64>) -> Result<()> {
+    let dir = app.path().app_data_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(WINDOW_POSITION_FILE);
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let raw = serde_json::to_vec(&(position.x, position.y))?;
+    std::fs::write(&temporary, raw)?;
+    std::fs::rename(temporary, path)?;
+    Ok(())
 }
 
 pub fn read_current(
@@ -96,20 +130,10 @@ pub fn read_history_entries(app: &AppHandle, limit: usize) -> Result<Vec<DailyEn
 pub fn read_settings(app: &AppHandle) -> Result<AppSettings> {
     let path = settings_path(app)?;
     if !path.exists() {
-        return Ok(AppSettings {
-            style: default_style(),
-            rhythm: default_rhythm(),
-            sharpness: default_sharpness(),
-            personal_note: String::new(),
-        });
+        return Ok(AppSettings::default());
     }
     let raw = std::fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&raw).unwrap_or_else(|_| AppSettings {
-        style: default_style(),
-        rhythm: default_rhythm(),
-        sharpness: default_sharpness(),
-        personal_note: String::new(),
-    }))
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
 }
 
 pub fn write_settings(app: &AppHandle, settings: &AppSettings) -> Result<()> {

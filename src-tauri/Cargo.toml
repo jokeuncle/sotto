@@ -1,9 +1,9 @@
 [package]
 name = "sotto"
-version = "0.2.0"
+version = "0.2.1"
 description = "Daily aphorism on your desktop"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.88"
 
 [lib]
 name = "sotto_lib"
@@ -19,7 +19,7 @@ serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
 dirs = "5"
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["process", "sync", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"

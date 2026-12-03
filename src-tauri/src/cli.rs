@@ -1,8 +1,8 @@
-use anyhow::{anyhow, Result};
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::process::Command;
 
 const MAX_ATTEMPTS: usize = 3;
 const RECENT_IN_PROMPT: usize = 12;
@@ -74,12 +74,13 @@ const TEXTURES: &[&str] = &[
     "让人读完后先停一下，而不是立刻点头",
 ];
 
-pub fn generate(
+pub async fn generate(
+    work_dir: &Path,
     recent: &[String],
     style: &str,
     sharpness: &str,
     personal_note: &str,
-) -> Result<(String, String)> {
+) -> Option<(String, String)> {
     let path = enriched_path();
     let mut failures = Vec::new();
     let mut last_candidate: Option<(String, String)> = None;
@@ -90,30 +91,98 @@ pub fn generate(
     for attempt in 0..MAX_ATTEMPTS {
         let prompt = build_prompt(recent, &failures, attempt, style, sharpness, personal_note);
 
-        if let Some(text) = try_claude(&path, &prompt) {
+        if let Some(text) = run_cli(
+            &path,
+            work_dir,
+            "claude",
+            &["--tools", "", "--no-session-persistence", "-p", &prompt],
+        )
+        .await
+        {
             last_candidate = Some((text.clone(), "claude".into()));
             match quality_issue(&text, recent) {
-                None => return Ok((text, "claude".into())),
+                None => return Some((text, "claude".into())),
                 Some(reason) => failures.push(format!("{text}（{reason}）")),
             }
         }
 
-        if let Some(text) = try_codex(&path, &prompt) {
+        if let Some(text) = run_cli(
+            &path,
+            work_dir,
+            "codex",
+            &[
+                "-a",
+                "never",
+                "exec",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "--ephemeral",
+                &prompt,
+            ],
+        )
+        .await
+        {
             last_candidate = Some((text.clone(), "codex".into()));
             match quality_issue(&text, recent) {
-                None => return Ok((text, "codex".into())),
+                None => return Some((text, "codex".into())),
                 Some(reason) => failures.push(format!("{text}（{reason}）")),
             }
         }
     }
 
-    if let Some(candidate) = last_candidate {
-        return Ok(candidate);
-    }
+    last_candidate
+}
 
-    Err(anyhow!(
-        "未找到可用的 claude 或 codex CLI——请确认已安装并位于 PATH"
-    ))
+pub fn built_in_line(recent: &[String], style: &str) -> &'static str {
+    let lines: &[&str] = match normalize_style(style) {
+        "night" => &[
+            "冰箱在深夜低声运转，像替房间保存一点没说出口的清醒。",
+            "楼上的脚步终于停了，水杯里的月亮还在晃。",
+            "洗完的碗扣在架子上，最晚睡的那只还挂着一滴水。",
+            "关灯以后，充电器的红点成了屋里唯一还醒着的东西。",
+            "凌晨的便利店只有冰柜在忙，店员把找零轻轻放在掌心。",
+        ],
+        "work" => &[
+            "表格保存成功的提示太短，装不下刚才那十分钟的自我怀疑。",
+            "会议散了，白板上只剩一句没人认领的下一步。",
+            "光标在空白文档里闪了半天，旁边那杯咖啡倒是凉得很准时。",
+            "办公室的灯一排排熄灭，打印机还留着一张没人取的纸。",
+            "日历上挨得很紧的两个会议之间，我只来得及给杯子续水。",
+        ],
+        "tender" => &[
+            "消息框里的草稿删到最后，只剩一个标点还在替人犹豫。",
+            "送走客人以后，桌上的杯垫还保留着最后一圈水印。",
+            "门锁响了两声，我下意识给玄关留出一双鞋的位置。",
+            "把语音重新听了一遍，第二次才听见开头那声很短的笑。",
+            "他把最后一颗橘子留在桌上，剥开的皮还连着一小片叶子。",
+        ],
+        "weekend" => &[
+            "洗衣机停下后，周末终于露出一点不必解释的空白。",
+            "周六的闹钟忘了关，窗外的鸟倒比平时晚叫了一会儿。",
+            "从旧书里抖出一张车票，终点站比书签先想起来。",
+            "花盆挪开才看见，窗台上留着一块比别处浅的圆。",
+            "面包刚从炉子里出来，切下去之前，屋里安静了一会儿。",
+        ],
+        _ => &[
+            "地铁进站前风先替人抵达，没人承认自己也被推着往前。",
+            "雨把车窗写满，车到站时，谁也没有把字带走。",
+            "电梯到十七层才停，镜子里的人终于把表情收回口袋。",
+            "早上的鞋带松了两次，红灯替我留出了打结的时间。",
+            "公交车转弯时，没人碰到旁边的人，只有两把伞靠了一下。",
+        ],
+    };
+    lines
+        .iter()
+        .copied()
+        .find(|line| !recent.iter().any(|old| old == line))
+        .or_else(|| {
+            recent
+                .iter()
+                .rev()
+                .find_map(|old| lines.iter().copied().find(|line| old == line))
+        })
+        .unwrap_or(lines[0])
 }
 
 pub fn normalize_style(style: &str) -> &'static str {
@@ -136,28 +205,16 @@ pub fn normalize_sharpness(sharpness: &str) -> &'static str {
     }
 }
 
-fn try_claude(path: &OsString, prompt: &str) -> Option<String> {
-    let out = Command::new("claude")
+async fn run_cli(path: &OsString, work_dir: &Path, program: &str, args: &[&str]) -> Option<String> {
+    let mut command = Command::new(program);
+    command
         .env("PATH", path)
-        .args(["-p", prompt])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = clean(String::from_utf8_lossy(&out.stdout).to_string());
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
-}
-
-fn try_codex(path: &OsString, prompt: &str) -> Option<String> {
-    let out = Command::new("codex")
-        .env("PATH", path)
-        .args(["exec", prompt])
-        .output()
+        .current_dir(work_dir)
+        .args(args)
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(15), command.output())
+        .await
+        .ok()?
         .ok()?;
     if !out.status.success() {
         return None;
@@ -404,6 +461,13 @@ fn strip_prefix_noise(line: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_line_respects_style_and_skips_the_last_line() {
+        let first = built_in_line(&[], "night");
+        assert_ne!(first, built_in_line(&[], "work"));
+        assert_ne!(first, built_in_line(&[first.into()], "night"));
+    }
 
     #[test]
     fn clean_strips_meta_and_quotes() {

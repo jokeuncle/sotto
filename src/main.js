@@ -17,6 +17,8 @@ const $settingsSave = document.getElementById('settingsSave');
 const $tipOpen = document.getElementById('tipOpen');
 const $tipPanel = document.getElementById('tipPanel');
 const $tipClose = document.getElementById('tipClose');
+const $useAi = document.getElementById('useAi');
+const $aiPreferences = document.getElementById('aiPreferences');
 const $personalNote = document.getElementById('personalNote');
 const $styles = document.getElementById('styles');
 const $toast = document.getElementById('toast');
@@ -79,6 +81,7 @@ let settingsDraft = {
   rhythm: 'moments',
   sharpness: 'quiet',
   personal_note: '',
+  use_ai: false,
 };
 
 async function call(command, args = {}) {
@@ -138,7 +141,8 @@ function fill(entry) {
   currentEntry = entry;
   $text.textContent = entry.text;
   const style = STYLE_LABELS[entry.style] || STYLE_LABELS[settingsDraft.style] || '';
-  $source.textContent = entry.source ? `via ${entry.source}${style ? ` · ${style}` : ''}` : style;
+  const source = entry.source === 'built-in' ? '内置' : entry.source && `via ${entry.source}`;
+  $source.textContent = [source, style].filter(Boolean).join(' · ');
   const slot = SLOT_LABELS[entry.slot] || '';
   $hint.textContent = [entry.date, slot].filter(Boolean).join(' · ');
 }
@@ -223,8 +227,11 @@ async function loadSettings() {
     rhythm: settings.rhythm || 'moments',
     sharpness: settings.sharpness || 'quiet',
     personal_note: settings.personal_note || '',
+    use_ai: Boolean(settings.use_ai),
   };
   $personalNote.value = settingsDraft.personal_note;
+  $useAi.checked = settingsDraft.use_ai;
+  $aiPreferences.hidden = !$useAi.checked;
   syncControls();
 }
 
@@ -272,6 +279,7 @@ async function changeStyle(style) {
 async function saveSettings() {
   if ($body.classList.contains('loading')) return;
   settingsDraft.personal_note = $personalNote.value.trim();
+  settingsDraft.use_ai = $useAi.checked;
   syncControls();
   $body.classList.add('loading');
   try {
@@ -481,7 +489,7 @@ function drawShareCard(entry) {
   ctx.fillText('安装 Sotto', canvas.width / 2, 1286);
   ctx.font = '20px "SF Mono", "JetBrains Mono", monospace';
   ctx.fillStyle = 'rgba(23, 24, 26, 0.4)';
-  ctx.fillText('brew install --cask jokeuncle/sotto/sotto', canvas.width / 2, 1326);
+  ctx.fillText('github.com/jokeuncle/sotto-downloads/releases/latest', canvas.width / 2, 1326);
 
   return canvas;
 }
@@ -602,6 +610,9 @@ $historyClose.addEventListener('click', () => closePanel('history'));
 $settings.addEventListener('click', () => openPanel('settings'));
 $settingsClose.addEventListener('click', () => closePanel('settings'));
 $settingsSave.addEventListener('click', saveSettings);
+$useAi.addEventListener('change', () => {
+  $aiPreferences.hidden = !$useAi.checked;
+});
 $tipOpen.addEventListener('click', () => openPanel('tip'));
 $tipClose.addEventListener('click', () => closePanel('tip'));
 

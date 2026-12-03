@@ -6,8 +6,10 @@ mod storage;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Local, LocalResult, TimeZone, Timelike};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
-use tokio::sync::Mutex;
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, WebviewWindow, WindowEvent,
+};
+use tokio::sync::{watch, Mutex};
 
 use storage::{AppSettings, DailyEntry};
 
@@ -119,16 +121,31 @@ async fn generate_and_save(
 ) -> anyhow::Result<DailyEntry> {
     let recent = storage::read_recent_texts(app, HISTORY_PROMPT_LIMIT)?;
     let settings = normalize_settings(settings.clone());
-    let prompt_settings = settings.clone();
-    let (text, source) = tauri::async_runtime::spawn_blocking(move || {
-        cli::generate(
-            &recent,
-            &prompt_settings.style,
-            &prompt_settings.sharpness,
-            &prompt_settings.personal_note,
+    let generated = if settings.use_ai {
+        let work_dir = app.path().app_data_dir()?.join("generation");
+        std::fs::create_dir_all(&work_dir)?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(35),
+            cli::generate(
+                &work_dir,
+                &recent,
+                &settings.style,
+                &settings.sharpness,
+                &settings.personal_note,
+            ),
         )
-    })
-    .await??;
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let (text, source) = generated.unwrap_or_else(|| {
+        (
+            cli::built_in_line(&recent, &settings.style).into(),
+            "built-in".into(),
+        )
+    });
     let entry = DailyEntry {
         date: Local::now().format("%Y-%m-%d").to_string(),
         text,
@@ -194,7 +211,8 @@ pub fn run() {
             let window = app
                 .get_webview_window("main")
                 .expect("main window must exist");
-            position_bottom_right(&window);
+            restore_window_position(&window);
+            remember_window_position(&window);
 
             #[cfg(target_os = "macos")]
             macos::pin_below_normal(&window);
@@ -229,23 +247,81 @@ pub fn run() {
         .expect("error while running sotto");
 }
 
-fn position_bottom_right(window: &WebviewWindow) {
-    let monitor = match window.primary_monitor() {
-        Ok(Some(m)) => m,
-        _ => return,
-    };
-    let scale = monitor.scale_factor();
-    let screen = monitor.size().to_logical::<f64>(scale);
-    let window_size = match window.outer_size() {
-        Ok(s) => s.to_logical::<f64>(scale),
+fn restore_window_position(window: &WebviewWindow) {
+    let size = match window.outer_size().and_then(|size| {
+        window
+            .scale_factor()
+            .map(|scale| size.to_logical::<f64>(scale))
+    }) {
+        Ok(size) => size,
         Err(_) => return,
     };
-    let monitor_origin = monitor.position().to_logical::<f64>(scale);
-    let margin_x = 40.0;
-    let margin_y = 60.0;
-    let x = monitor_origin.x + screen.width - window_size.width - margin_x;
-    let y = monitor_origin.y + screen.height - window_size.height - margin_y;
-    let _ = window.set_position(tauri::LogicalPosition { x, y });
+
+    if let Some(position) = storage::read_window_position(window.app_handle()) {
+        if window.available_monitors().is_ok_and(|monitors| {
+            monitors
+                .iter()
+                .any(|monitor| position_fits_monitor(position, size, monitor))
+        }) {
+            let _ = window.set_position(position);
+            return;
+        }
+    }
+
+    if let Ok(Some(monitor)) = window.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let area = monitor.work_area();
+        let origin = area.position.to_logical::<f64>(scale);
+        let screen = area.size.to_logical::<f64>(scale);
+        let x = origin.x + (screen.width - size.width - 40.0).max(0.0);
+        let y = origin.y + (screen.height - size.height - 40.0).max(0.0);
+        let _ = window.set_position(LogicalPosition::new(x, y));
+    }
+}
+
+fn position_fits_monitor(
+    position: LogicalPosition<f64>,
+    size: LogicalSize<f64>,
+    monitor: &Monitor,
+) -> bool {
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let origin = area.position.to_logical::<f64>(scale);
+    let screen = area.size.to_logical::<f64>(scale);
+    position.x >= origin.x
+        && position.y >= origin.y
+        && position.x + size.width <= origin.x + screen.width
+        && position.y + size.height <= origin.y + screen.height
+}
+
+fn remember_window_position(window: &WebviewWindow) {
+    let (moved, mut moves) = watch::channel(());
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Moved(_)) {
+            let _ = moved.send(());
+        }
+    });
+
+    let window = window.clone();
+    tauri::async_runtime::spawn(async move {
+        let settle = std::time::Duration::from_millis(160);
+        while moves.changed().await.is_ok() {
+            loop {
+                match tokio::time::timeout(settle, moves.changed()).await {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(_)) => return,
+                    Err(_) => break,
+                }
+            }
+
+            if let (Ok(position), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
+                let position = position.to_logical(scale);
+                if let Err(error) = storage::write_window_position(window.app_handle(), position) {
+                    eprintln!("[sotto] window position could not be saved: {error}");
+                }
+            }
+        }
+    });
 }
 
 async fn schedule_daily_refresh(handle: AppHandle, lock: GenLock) {
@@ -357,6 +433,7 @@ mod tests {
             rhythm: "often".into(),
             sharpness: "loud".into(),
             personal_note: "  城市、晚睡、写代码  ".into(),
+            use_ai: false,
         });
 
         assert_eq!(settings.style, "commute");
@@ -366,12 +443,22 @@ mod tests {
     }
 
     #[test]
+    fn settings_from_older_versions_start_with_built_in_content() {
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"style":"night","personal_note":"咖啡"}"#).unwrap();
+        assert_eq!(settings.style, "night");
+        assert_eq!(settings.personal_note, "咖啡");
+        assert!(!settings.use_ai);
+    }
+
+    #[test]
     fn moments_rhythm_uses_day_part_slots() {
         let settings = AppSettings {
             style: "commute".into(),
             rhythm: "moments".into(),
             sharpness: "quiet".into(),
             personal_note: String::new(),
+            use_ai: false,
         };
 
         assert_eq!(slot_for_settings(&settings, at(8, 40)), "after_midnight");
@@ -386,6 +473,7 @@ mod tests {
             rhythm: "daily".into(),
             sharpness: "quiet".into(),
             personal_note: String::new(),
+            use_ai: false,
         };
         assert_eq!(slot_for_settings(&settings, at(18, 30)), "daily");
 
